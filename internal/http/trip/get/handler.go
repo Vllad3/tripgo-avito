@@ -26,5 +26,7 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request, tripID uuid.UUI
 		return
 	}
 
-	response.JSON(w, http.StatusOK, dto.ToAPI(found))
+	if err := response.JSON(w, http.StatusOK, dto.ToAPI(found)); err != nil {
+		h.errs.LogError(r, err)
+	}
 }

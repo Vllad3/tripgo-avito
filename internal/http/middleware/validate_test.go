@@ -3,6 +3,7 @@ package middleware_test
 import (
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,7 +34,7 @@ func newValidator(t *testing.T) func(http.Handler) http.Handler {
 	if err != nil {
 		t.Fatalf("load spec: %v", err)
 	}
-	validate, err := middleware.ValidateRequest(spec)
+	validate, err := middleware.ValidateRequest(spec, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("build validator: %v", err)
 	}

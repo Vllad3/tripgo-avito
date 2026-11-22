@@ -15,6 +15,7 @@ type HTTPMetrics struct {
 type TripMetrics struct {
 	created   metric.Int64Counter
 	completed metric.Int64Counter
+	active    metric.Int64UpDownCounter
 }
 
 func NewHTTPMetrics(mp metric.MeterProvider) (*HTTPMetrics, error) {
@@ -65,13 +66,28 @@ func NewTripMetrics(mp metric.MeterProvider) (*TripMetrics, error) {
 		return nil, fmt.Errorf("create tripgo.trips.completed: %w", err)
 	}
 
-	return &TripMetrics{created: created, completed: completed}, nil
+	active, err := meter.Int64UpDownCounter(
+		"tripgo.trips.active",
+		metric.WithDescription("Number of trips currently active."),
+		metric.WithUnit("{trip}"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create tripgo.trips.active: %w", err)
+	}
+
+	return &TripMetrics{
+		created:   created,
+		completed: completed,
+		active:    active,
+	}, nil
 }
 
 func (m *TripMetrics) TripCreated(ctx context.Context) {
 	m.created.Add(ctx, 1)
+	m.active.Add(ctx, 1)
 }
 
 func (m *TripMetrics) TripCompleted(ctx context.Context) {
 	m.completed.Add(ctx, 1)
+	m.active.Add(ctx, -1)
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,7 +21,7 @@ import (
 func newHandler(t *testing.T) (*health.Handler, *Mockpinger) {
 	t.Helper()
 	db := NewMockpinger(gomock.NewController(t))
-	return health.New(db, time.Second), db
+	return health.New(db, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil))), db
 }
 
 func status(t *testing.T, rec *httptest.ResponseRecorder) api.HealthResponseStatus {

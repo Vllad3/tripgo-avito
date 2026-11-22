@@ -42,7 +42,9 @@ func NewPool(
 		if mp != nil {
 			opts = append(opts, otelpgx.WithMeterProvider(mp))
 		}
-		poolCfg.ConnConfig.Tracer = otelpgx.NewTracer(opts...)
+
+		baseTracer := otelpgx.NewTracer(opts...)
+		poolCfg.ConnConfig.Tracer = NewTracingWrapper(baseTracer)
 	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)

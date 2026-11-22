@@ -33,7 +33,7 @@ func New(
 		return nil, fmt.Errorf("load openapi spec: %w", err)
 	}
 
-	validate, err := middleware.ValidateRequest(spec)
+	validate, err := middleware.ValidateRequest(spec, opts.Log)
 	if err != nil {
 		return nil, fmt.Errorf("build request validator: %w", err)
 	}
@@ -52,8 +52,13 @@ func New(
 	api.HandlerWithOptions(
 		&server{create: create, get: get, finish: finish, health: health},
 		api.ChiServerOptions{
-			BaseRouter:       r,
-			ErrorHandlerFunc: invalidParam,
+			BaseRouter: r,
+			ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, _ error) {
+				status, body := domainerror.InvalidRequest("Invalid path or header parameter")
+				if writeErr := domainerror.Write(w, r, status, body); writeErr != nil {
+					opts.Log.ErrorContext(r.Context(), "failed to encode invalid param error", slog.Any("error", writeErr))
+				}
+			},
 		},
 	)
 
@@ -68,11 +73,6 @@ func routeResolver(mux *chi.Mux) func(*http.Request) string {
 		}
 		return rctx.RoutePattern()
 	}
-}
-
-func invalidParam(w http.ResponseWriter, r *http.Request, _ error) {
-	status, body := domainerror.InvalidRequest("Invalid path or header parameter")
-	domainerror.Write(w, r, status, body)
 }
 
 type server struct {

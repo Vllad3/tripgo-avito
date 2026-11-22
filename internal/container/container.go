@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,7 +35,12 @@ type Container struct {
 	server *http.Server
 }
 
-func New(ctx context.Context, cfg *config.Config, log *slog.Logger) (*Container, error) {
+func New(ctx context.Context, cfg *config.Config) (*Container, error) {
+	log, err := telemetry.NewLogger(os.Stdout, cfg.LogLevel)
+	if err != nil {
+		return nil, fmt.Errorf("create logger: %w", err)
+	}
+
 	tel, err := telemetry.Setup(ctx, log)
 	if err != nil {
 		return nil, fmt.Errorf("setup telemetry: %w", err)
@@ -86,7 +92,7 @@ func (c *Container) build(ctx context.Context, cfg *config.Config) error {
 		createhttp.New(createUC, errs),
 		gethttp.New(getUC, errs),
 		finishhttp.New(finishUC, errs),
-		health.New(pool, cfg.DatabaseQueryTimeout),
+		health.New(pool, cfg.DatabaseQueryTimeout, c.log),
 		router.Options{
 			Log:             c.log,
 			TracerProvider:  c.tel.TracerProvider(),
@@ -106,6 +112,10 @@ func (c *Container) build(ctx context.Context, cfg *config.Config) error {
 	}, handler)
 
 	return nil
+}
+
+func (c *Container) Logger() *slog.Logger {
+	return c.log
 }
 
 func (c *Container) Server() *http.Server {

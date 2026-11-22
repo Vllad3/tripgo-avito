@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -11,7 +12,7 @@ import (
 	"github.com/Vllad3/tripgo-avito/internal/http/domainerror"
 )
 
-func ValidateRequest(spec *openapi3.T) (func(http.Handler) http.Handler, error) {
+func ValidateRequest(spec *openapi3.T, log *slog.Logger) (func(http.Handler) http.Handler, error) {
 	spec.Servers = nil
 	openapi3.SchemaErrorDetailsDisabled = true
 
@@ -35,7 +36,9 @@ func ValidateRequest(spec *openapi3.T) (func(http.Handler) http.Handler, error) 
 			}
 			if err := openapi3filter.ValidateRequest(r.Context(), input); err != nil {
 				status, body := domainerror.InvalidRequest(err.Error())
-				domainerror.Write(w, r, status, body)
+				if writeErr := domainerror.Write(w, r, status, body); writeErr != nil {
+					log.ErrorContext(r.Context(), "failed to encode validation error response", slog.Any("error", writeErr))
+				}
 				return
 			}
 

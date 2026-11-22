@@ -40,5 +40,7 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Location", "/api/v1/trips/"+created.ID.String())
-	response.JSON(w, http.StatusCreated, dto.ToAPI(created))
+	if err := response.JSON(w, http.StatusCreated, dto.ToAPI(created)); err != nil {
+		h.errs.LogError(r, err)
+	}
 }

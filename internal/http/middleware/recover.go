@@ -29,7 +29,9 @@ func Recover(log *slog.Logger) func(http.Handler) http.Handler {
 				)
 
 				status, body := domainerror.Problem(fmt.Errorf("panic: %v", rec))
-				domainerror.Write(w, r, status, body)
+				if writeErr := domainerror.Write(w, r, status, body); writeErr != nil {
+					log.ErrorContext(r.Context(), "failed to encode panic response", slog.Any("error", writeErr))
+				}
 			}()
 
 			next.ServeHTTP(w, r)

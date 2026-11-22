@@ -66,11 +66,7 @@ func (u *UseCase) Execute(ctx context.Context, in Input) (*trip.Trip, error) {
 	}
 
 	u.metrics.TripCreated(ctx)
-	u.log.InfoContext(ctx, "trip created",
-		slog.String("trip_id", t.ID.String()),
-		slog.String("user_id", t.UserID.String()),
-		slog.String("driver_id", t.DriverID.String()),
-	)
+	u.log.InfoContext(ctx, "trip created", slog.String("trip_id", t.ID.String()))
 
 	return t, nil
 }

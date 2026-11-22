@@ -1,3 +1,6 @@
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+LDFLAGS := -X github.com/Vllad3/tripgo-avito/internal/infra/telemetry.Version=$(VERSION)
+
 include .env.example
 -include .env
 export
@@ -5,14 +8,19 @@ export
 .PHONY: run generate migrate migrate-down test lint test-integration
 
 run:
-	go run ./cmd/service
+	go run -ldflags "$(LDFLAGS)" ./cmd/service
 
 test:
 	go test -race -coverprofile=coverage.out ./...
+	@go test -race -coverprofile=coverage_required.out ./internal/domain/... ./internal/usecase/...
+	@echo "=== Покрытие domain + usecase (требование >= 50%) ==="
+	@go tool cover -func=coverage_required.out | tail -n 1
+	@echo "=== Общее покрытие проекта ==="
 	@go tool cover -func=coverage.out | tail -n 1
+	@rm coverage_required.out
 
 test-integration:
-	go test -race -count=1 -tags=integration ./internal/repository/...
+	go test -race -count=2 -tags=integration ./internal/repository/...
 
 generate:
 	go tool oapi-codegen \

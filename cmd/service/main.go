@@ -12,7 +12,6 @@ import (
 
 	"github.com/Vllad3/tripgo-avito/internal/config"
 	"github.com/Vllad3/tripgo-avito/internal/container"
-	"github.com/Vllad3/tripgo-avito/internal/infra/telemetry"
 )
 
 func main() {
@@ -28,24 +27,15 @@ func run() error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	log, err := telemetry.NewLogger(os.Stdout, cfg.LogLevel)
-	if err != nil {
-		return err
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	c, err := container.New(ctx, cfg, log)
+	c, err := container.New(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-		defer cancel()
-		c.Close(closeCtx)
-	}()
 
+	log := c.Logger()
 	srv := c.Server()
 
 	serverErr := make(chan error, 1)
@@ -67,6 +57,8 @@ func run() error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
+
+	defer c.Close(shutdownCtx)
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return errors.Join(runErr, fmt.Errorf("graceful shutdown: %w", err))
