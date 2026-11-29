@@ -58,12 +58,14 @@ func (f *fakeHealth) Ready(w http.ResponseWriter, _ *http.Request) {
 }
 
 type env struct {
-	h      http.Handler
-	create *fakeCreate
-	get    *fakeTrip
-	finish *fakeTrip
-	health *fakeHealth
-	spans  *tracetest.InMemoryExporter
+	h              http.Handler
+	create         *fakeCreate
+	get            *fakeTrip
+	finish         *fakeTrip
+	createPosition *fakeTrip
+	listPosition   *fakeTrip
+	health         *fakeHealth
+	spans          *tracetest.InMemoryExporter
 }
 
 func newEnv(t *testing.T) *env {
@@ -78,9 +80,15 @@ func newEnv(t *testing.T) *env {
 	active, _ := meter.Int64UpDownCounter("active")
 
 	e := &env{
-		create: &fakeCreate{}, get: &fakeTrip{}, finish: &fakeTrip{}, health: &fakeHealth{}, spans: spans,
+		create:         &fakeCreate{},
+		get:            &fakeTrip{},
+		finish:         &fakeTrip{},
+		createPosition: &fakeTrip{},
+		listPosition:   &fakeTrip{},
+		health:         &fakeHealth{},
+		spans:          spans,
 	}
-	h, err := router.New(e.create, e.get, e.finish, e.health, router.Options{
+	h, err := router.New(e.create, e.get, e.finish, e.createPosition, e.listPosition, e.health, router.Options{
 		Log:             slog.New(slog.NewTextHandler(io.Discard, nil)),
 		TracerProvider:  tp,
 		RequestDuration: reqDur,
@@ -139,6 +147,12 @@ func TestRouter_DispatchesToHandlers(t *testing.T) {
 	if rec := e.do(http.MethodPost, tripPath+"/finish", ""); rec.Code != http.StatusOK || e.finish.gotID != tripID {
 		t.Errorf("finish: status %d, id %v", rec.Code, e.finish.gotID)
 	}
+	if rec := e.do(http.MethodPost, tripPath+"/positions", `{"coordinates":{"latitude":59.93,"longitude":30.33},"recorded_at":"2026-08-24T12:00:05Z"}`); rec.Code != http.StatusOK || e.createPosition.gotID != tripID {
+		t.Errorf("create position: status %d, id %v", rec.Code, e.createPosition.gotID)
+	}
+	if rec := e.do(http.MethodGet, tripPath+"/positions", ""); rec.Code != http.StatusOK || e.listPosition.gotID != tripID {
+		t.Errorf("list positions: status %d, id %v", rec.Code, e.listPosition.gotID)
+	}
 	if rec := e.do(http.MethodGet, "/health", ""); rec.Code != http.StatusOK || e.health.health != 1 {
 		t.Errorf("health: status %d, calls %d", rec.Code, e.health.health)
 	}
@@ -152,9 +166,12 @@ func TestRouter_InvalidTripID(t *testing.T) {
 
 	assertProblem(t, e.do(http.MethodGet, "/api/v1/trips/not-a-uuid", ""), http.StatusBadRequest, "invalid_request")
 	assertProblem(t, e.do(http.MethodPost, "/api/v1/trips/not-a-uuid/finish", ""), http.StatusBadRequest, "invalid_request")
+	assertProblem(t, e.do(http.MethodPost, "/api/v1/trips/not-a-uuid/positions", "{}"), http.StatusBadRequest, "invalid_request")
+	assertProblem(t, e.do(http.MethodGet, "/api/v1/trips/not-a-uuid/positions", ""), http.StatusBadRequest, "invalid_request")
 
-	if e.get.calls != 0 || e.finish.calls != 0 {
-		t.Errorf("handlers called %d/%d times, want 0: до них запрос не должен доходить", e.get.calls, e.finish.calls)
+	if e.get.calls != 0 || e.finish.calls != 0 || e.createPosition.calls != 0 || e.listPosition.calls != 0 {
+		t.Errorf("handlers called %d/%d/%d/%d times, want 0: до них запрос не должен доходить",
+			e.get.calls, e.finish.calls, e.createPosition.calls, e.listPosition.calls)
 	}
 }
 

@@ -35,6 +35,8 @@ func run() error {
 		return err
 	}
 
+	c.Start()
+
 	log := c.Logger()
 	srv := c.Server()
 

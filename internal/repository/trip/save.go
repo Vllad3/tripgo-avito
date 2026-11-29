@@ -26,7 +26,7 @@ func (r *Repository) Save(ctx context.Context, t *domain.Trip) error {
 		Values(
 			t.ID, t.UserID, t.DriverID,
 			t.Start.Latitude, t.Start.Longitude, t.End.Latitude, t.End.Longitude,
-			t.Price, string(t.Status), t.StartedAt, t.FinishedAt,
+			t.Price, string(t.Status), t.StartedAt, t.FinishedAt, t.LastPositionAt,
 		).
 		PlaceholderFormat(squirrel.Dollar).
 		ToSql()
