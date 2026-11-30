@@ -14,10 +14,6 @@ import (
 
 const positionsTable = "trip_positions"
 
-// TouchLastPosition обновляет время последней координаты поездки.
-//
-// Сравнение делается в самом UPDATE: координаты приходят пачкой и могут быть
-// не по порядку. GREATEST не даёт старой координате состарить поездку.
 func (r *Repository) TouchLastPosition(ctx context.Context, tripID uuid.UUID, recordedAt time.Time) error {
 	ctx, cancel := context.WithTimeout(ctx, r.queryTimeout)
 	defer cancel()

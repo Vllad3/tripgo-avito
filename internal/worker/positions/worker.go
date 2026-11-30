@@ -13,9 +13,6 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
-// Worker — сканер устаревших поездок, ограниченная очередь и пул воркеров.
-// Сканер — одна горутина, воркеров фиксированное число, горутины на задачи
-// не создаются.
 type Worker struct {
 	repo    tripRepository
 	pusher  pusher
@@ -91,8 +88,6 @@ func New(repo tripRepository, p pusher, cfg Config, opts Options) (*Worker, erro
 	}, nil
 }
 
-// Start запускает сканер и воркеров. Контекст используется только как источник
-// значений (в том числе трейса); останавливается компонент через Stop.
 func (w *Worker) Start(ctx context.Context) {
 	w.startOnce.Do(func() {
 		w.baseCtx = context.WithoutCancel(ctx)
@@ -111,8 +106,6 @@ func (w *Worker) Start(ctx context.Context) {
 	})
 }
 
-// Stop останавливает сканер, дожидается опустошения очереди воркерами и
-// укладывается в переданный контекст (общий бюджет graceful shutdown).
 func (w *Worker) Stop(ctx context.Context) error {
 	if !w.started.Load() {
 		return nil
@@ -140,9 +133,6 @@ func (w *Worker) Stop(ctx context.Context) error {
 	return err
 }
 
-// Cancel убирает поездку из набора «сейчас в очереди». Задача, уже лежащая в
-// канале, будет отброшена воркером; повторная постановка на этом тике
-// подавляется через cancelled.
 func (w *Worker) Cancel(tripID uuid.UUID) {
 	w.mu.Lock()
 	delete(w.pending, tripID)
@@ -150,9 +140,6 @@ func (w *Worker) Cancel(tripID uuid.UUID) {
 	w.mu.Unlock()
 }
 
-// claim проверяет, что поездку не отменили, пока задача ждала в очереди.
-// Запись остаётся в pending до окончания обработки: поездка, чей запрос уже
-// выполняется, не должна попасть в очередь повторно на следующем тике.
 func (w *Worker) claim(tripID uuid.UUID) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -161,7 +148,6 @@ func (w *Worker) claim(tripID uuid.UUID) bool {
 	return ok
 }
 
-// finish убирает поездку из pending после обработки.
 func (w *Worker) finish(tripID uuid.UUID) {
 	w.mu.Lock()
 	delete(w.pending, tripID)

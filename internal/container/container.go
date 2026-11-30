@@ -169,8 +169,6 @@ func (c *Container) Server() *http.Server {
 	return c.server
 }
 
-// Start запускает фоновые компоненты. Вызывается после того, как HTTP-сервер
-// готов принять запросы, но до начала приёма соединений.
 func (c *Container) Start() {
 	if c.worker != nil {
 		c.worker.Start(context.Background())
@@ -178,7 +176,6 @@ func (c *Container) Start() {
 }
 
 func (c *Container) Close(ctx context.Context) {
-	// Порядок: сканер и воркеры → клиент Push → пул БД → телеметрия.
 	if c.worker != nil {
 		if err := c.worker.Stop(ctx); err != nil {
 			c.log.Warn("position worker shutdown failed", slog.Any("error", err))

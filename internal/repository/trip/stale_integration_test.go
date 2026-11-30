@@ -15,14 +15,12 @@ func TestRepository_StaleTrips(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 
-	// Давно начатая поездка без единой координаты — должна попасть в выборку.
 	oldNoPositions := e.newTrip(t, uuid.New())
 	oldNoPositions.StartedAt = now.Add(-3 * time.Hour)
 	if err := e.repo.Save(ctx, oldNoPositions); err != nil {
 		t.Fatalf("save old trip: %v", err)
 	}
 
-	// Ещё старше, но с недавней координатой — не должна попасть.
 	fresh := e.newTrip(t, uuid.New())
 	fresh.StartedAt = now.Add(-5 * time.Hour)
 	if err := e.repo.Save(ctx, fresh); err != nil {
@@ -30,14 +28,12 @@ func TestRepository_StaleTrips(t *testing.T) {
 	}
 	e.savePosition(t, fresh.ID, fresh.Start, now.Add(-10*time.Second))
 
-	// Недавно начатая поездка без координат — не должна попасть.
 	recent := e.newTrip(t, uuid.New())
 	recent.StartedAt = now.Add(-10 * time.Second)
 	if err := e.repo.Save(ctx, recent); err != nil {
 		t.Fatalf("save recent trip: %v", err)
 	}
 
-	// Давняя, но завершённая — не должна попасть.
 	completed := e.newTrip(t, uuid.New())
 	completed.StartedAt = now.Add(-4 * time.Hour)
 	if err := e.repo.Save(ctx, completed); err != nil {

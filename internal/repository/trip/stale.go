@@ -8,9 +8,6 @@ import (
 	domain "github.com/Vllad3/tripgo-avito/internal/domain/trip"
 )
 
-// StaleTrips возвращает активные поездки, по которым координат не было дольше
-// staleAfter. Порог и момент сравнения считаются в базе: в Go передаём только
-// длительность, чтобы все сканеры использовали одно и то же "сейчас".
 func (r *Repository) StaleTrips(ctx context.Context, staleAfter time.Duration) ([]domain.StaleTrip, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.queryTimeout)
 	defer cancel()

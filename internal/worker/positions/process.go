@@ -37,7 +37,6 @@ func (w *Worker) process(t task) {
 	ctx, span := w.tracer.Start(ctx, "positions.request", spanOpts...)
 	defer span.End()
 
-	// Отмена между постановкой в очередь и обработкой: в Push Service не идём.
 	if !w.claim(t.trip.ID) {
 		span.SetAttributes(attribute.Bool("position.cancelled", true))
 		w.metrics.PositionRequest(ctx, "cancelled", 0)

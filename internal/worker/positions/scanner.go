@@ -19,7 +19,6 @@ func (w *Worker) scanLoop(ctx context.Context) {
 	defer close(w.queue)
 
 	for {
-		// Приоритет отмене: если тик и отмена пришли одновременно, выходим.
 		select {
 		case <-ctx.Done():
 			return
@@ -63,8 +62,6 @@ func (w *Worker) scan(ctx context.Context) {
 	}
 }
 
-// clearCancelled вызывается в конце обхода: отмена, пришедшая во время обхода,
-// успевает повлиять на постановку в очередь, а затем состояние очищается.
 func (w *Worker) clearCancelled() {
 	w.mu.Lock()
 	clear(w.cancelled)

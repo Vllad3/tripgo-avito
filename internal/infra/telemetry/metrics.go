@@ -118,7 +118,6 @@ func (m *PositionMetrics) PositionSaved(ctx context.Context) {
 	m.saved.Add(ctx, 1)
 }
 
-// PositionWorkerMetrics — метрики сканера, очереди и пула воркеров.
 type PositionWorkerMetrics struct {
 	staleChecks     metric.Int64Counter
 	queueSize       metric.Int64Gauge

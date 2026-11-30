@@ -23,7 +23,6 @@ const (
 	pushPath            = "/api/v1/push"
 )
 
-// HTTPError — некорректный или неуспешный ответ Push Service.
 type HTTPError struct {
 	StatusCode int
 }
@@ -32,7 +31,6 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("push service returned status %d", e.StatusCode)
 }
 
-// Request — тело запроса к Push Service.
 type Request struct {
 	RequestID   string            `json:"request_id"`
 	RecipientID uuid.UUID         `json:"recipient_id"`
@@ -40,9 +38,6 @@ type Request struct {
 	Data        map[string]string `json:"data"`
 }
 
-// Client — HTTP-гейтвей в Push Service. У него собственный http.Client:
-// http.DefaultClient не используется, чтобы чужие вызовы не могли
-// переопределить наш таймаут.
 type Client struct {
 	url    string
 	client *http.Client
@@ -81,7 +76,6 @@ func New(baseURL string, timeout time.Duration, tp trace.TracerProvider) (*Clien
 	}, nil
 }
 
-// RequestPosition просит устройство водителя прислать координаты поездки.
 func (c *Client) RequestPosition(ctx context.Context, tripID, driverID uuid.UUID) error {
 	ctx, span := c.startSpan(ctx, tripID, driverID)
 	defer span.End()
@@ -129,7 +123,6 @@ func (c *Client) RequestPosition(ctx context.Context, tripID, driverID uuid.UUID
 	return nil
 }
 
-// Close освобождает соединения HTTP-клиента.
 func (c *Client) Close() {
 	c.client.CloseIdleConnections()
 }
