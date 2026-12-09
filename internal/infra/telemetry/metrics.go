@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -120,12 +121,13 @@ func (m *PositionMetrics) PositionSaved(ctx context.Context) {
 
 type PositionWorkerMetrics struct {
 	staleChecks     metric.Int64Counter
-	queueSize       metric.Int64Gauge
 	workersActive   metric.Int64Gauge
 	requests        metric.Int64Counter
 	requestDuration metric.Float64Histogram
 
-	active int64
+	queueLenMu sync.RWMutex
+	queueLen   func() int64
+	active     int64
 }
 
 func NewPositionWorkerMetrics(mp metric.MeterProvider) (*PositionWorkerMetrics, error) {
@@ -140,10 +142,21 @@ func NewPositionWorkerMetrics(mp metric.MeterProvider) (*PositionWorkerMetrics, 
 		return nil, fmt.Errorf("create tripgo.stale_checks: %w", err)
 	}
 
-	queueSize, err := meter.Int64Gauge(
+	m := &PositionWorkerMetrics{}
+
+	_, err = meter.Int64ObservableGauge(
 		"tripgo.position_requests.queue.size",
 		metric.WithDescription("Number of position requests currently queued."),
 		metric.WithUnit("{request}"),
+		metric.WithInt64Callback(func(_ context.Context, observer metric.Int64Observer) error {
+			m.queueLenMu.RLock()
+			fn := m.queueLen
+			m.queueLenMu.RUnlock()
+			if fn != nil {
+				observer.Observe(fn())
+			}
+			return nil
+		}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create tripgo.position_requests.queue.size: %w", err)
@@ -179,21 +192,21 @@ func NewPositionWorkerMetrics(mp metric.MeterProvider) (*PositionWorkerMetrics, 
 		return nil, fmt.Errorf("create tripgo.position_requests.duration: %w", err)
 	}
 
-	return &PositionWorkerMetrics{
-		staleChecks:     staleChecks,
-		queueSize:       queueSize,
-		workersActive:   workersActive,
-		requests:        requests,
-		requestDuration: requestDuration,
-	}, nil
+	m.staleChecks = staleChecks
+	m.workersActive = workersActive
+	m.requests = requests
+	m.requestDuration = requestDuration
+	return m, nil
+}
+
+func (m *PositionWorkerMetrics) ObserveQueueSize(fn func() int64) {
+	m.queueLenMu.Lock()
+	m.queueLen = fn
+	m.queueLenMu.Unlock()
 }
 
 func (m *PositionWorkerMetrics) StaleCheck(ctx context.Context, result string) {
 	m.staleChecks.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
-}
-
-func (m *PositionWorkerMetrics) QueueSize(ctx context.Context, size int) {
-	m.queueSize.Record(ctx, int64(size))
 }
 
 func (m *PositionWorkerMetrics) WorkerActive(ctx context.Context, delta int64) {
@@ -203,5 +216,9 @@ func (m *PositionWorkerMetrics) WorkerActive(ctx context.Context, delta int64) {
 func (m *PositionWorkerMetrics) PositionRequest(ctx context.Context, result string, duration time.Duration) {
 	attrs := metric.WithAttributes(attribute.String("result", result))
 	m.requests.Add(ctx, 1, attrs)
+
+	if result == "cancelled" {
+		return
+	}
 	m.requestDuration.Record(ctx, duration.Seconds(), attrs)
 }

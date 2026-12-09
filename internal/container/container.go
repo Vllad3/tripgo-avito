@@ -126,6 +126,7 @@ func (c *Container) build(ctx context.Context, cfg *config.Config) error {
 		return fmt.Errorf("create position worker: %w", err)
 	}
 	c.worker = worker
+	workerMetrics.ObserveQueueSize(worker.QueueSize)
 
 	createUC := createuc.New(repo, repo, tx, c.log, tripMetrics, time.Now, uuid.New)
 	finishUC := finishuc.New(repo, repo, tx, c.log, tripMetrics, time.Now)

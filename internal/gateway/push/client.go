@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -39,9 +41,10 @@ type Request struct {
 }
 
 type Client struct {
-	url    string
-	client *http.Client
-	tracer trace.Tracer
+	url        string
+	client     *http.Client
+	tracer     trace.Tracer
+	propagator propagation.TextMapPropagator
 }
 
 func New(baseURL string, timeout time.Duration, tp trace.TracerProvider) (*Client, error) {
@@ -69,10 +72,16 @@ func New(baseURL string, timeout time.Duration, tp trace.TracerProvider) (*Clien
 		tracer = tp.Tracer("github.com/Vllad3/tripgo-avito/internal/gateway/push")
 	}
 
+	propagator := otel.GetTextMapPropagator()
+	if propagator == nil || len(propagator.Fields()) == 0 {
+		propagator = propagation.TraceContext{}
+	}
+
 	return &Client{
-		url:    strings.TrimRight(baseURL, "/") + pushPath,
-		client: &http.Client{Transport: transport, Timeout: timeout},
-		tracer: tracer,
+		url:        strings.TrimRight(baseURL, "/") + pushPath,
+		client:     &http.Client{Transport: transport, Timeout: timeout},
+		tracer:     tracer,
+		propagator: propagator,
 	}, nil
 }
 
@@ -101,6 +110,7 @@ func (c *Client) RequestPosition(ctx context.Context, tripID, driverID uuid.UUID
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	c.propagator.Inject(ctx, propagation.HeaderCarrier(req.Header))
 
 	resp, err := c.client.Do(req)
 	if err != nil {

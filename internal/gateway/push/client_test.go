@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Vllad3/tripgo-avito/internal/gateway/push"
 )
@@ -53,6 +56,42 @@ func TestClient_RequestPosition(t *testing.T) {
 	}
 	if got.Data["trip_id"] != tripID.String() {
 		t.Errorf("data = %v, want trip_id %s", got.Data, tripID)
+	}
+}
+
+func TestClient_InjectsTraceparent(t *testing.T) {
+	old := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() { otel.SetTextMapPropagator(old) })
+
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("traceparent")
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	c, err := push.New(srv.URL, time.Second, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	defer c.Close()
+
+	traceID := trace.TraceID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	spanID := trace.SpanID{1, 2, 3, 4, 5, 6, 7, 8}
+	sc := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+	})
+	ctx := trace.ContextWithSpanContext(context.Background(), sc)
+
+	if err := c.RequestPosition(ctx, uuid.New(), uuid.New()); err != nil {
+		t.Fatalf("request position: %v", err)
+	}
+	want := "00-" + traceID.String() + "-" + spanID.String() + "-01"
+	if got != want {
+		t.Fatalf("traceparent = %q, want %q", got, want)
 	}
 }
 

@@ -43,6 +43,8 @@ func (w *Worker) scan(ctx context.Context) {
 	defer span.End()
 	defer w.clearCancelled()
 
+	w.expireLastSent(w.now())
+
 	trips, err := w.repo.StaleTrips(ctx, w.cfg.StaleAfter)
 	if err != nil {
 		span.RecordError(err)
@@ -69,6 +71,7 @@ func (w *Worker) clearCancelled() {
 }
 
 func (w *Worker) enqueue(ctx context.Context, t trip.StaleTrip, link trace.SpanContext) {
+	now := w.now()
 	w.mu.Lock()
 
 	if _, ok := w.cancelled[t.ID]; ok {
@@ -80,14 +83,20 @@ func (w *Worker) enqueue(ctx context.Context, t trip.StaleTrip, link trace.SpanC
 		w.metrics.StaleCheck(ctx, "duplicate")
 		return
 	}
+	if w.inCooldownLocked(t.ID, now) {
+		w.mu.Unlock()
+		w.metrics.StaleCheck(ctx, "throttled")
+		return
+	}
+
+	w.nextToken++
+	token := w.nextToken
 
 	select {
-	case w.queue <- task{trip: t, link: link}:
-		w.pending[t.ID] = struct{}{}
-		size := len(w.queue)
+	case w.queue <- task{trip: t, link: link, token: token}:
+		w.pending[t.ID] = token
 		w.mu.Unlock()
 		w.metrics.StaleCheck(ctx, "queued")
-		w.metrics.QueueSize(ctx, size)
 	default:
 		w.mu.Unlock()
 		w.metrics.StaleCheck(ctx, "dropped")

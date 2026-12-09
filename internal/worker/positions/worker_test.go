@@ -2,8 +2,11 @@ package positions_test
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/mock/gomock"
@@ -210,5 +213,133 @@ func TestWorker_StopDrainsQueue(t *testing.T) {
 	}
 	for i := 0; i < total; i++ {
 		waitRequest(t, d.requests, "success")
+	}
+}
+
+func TestWorker_PanicInOneTaskDoesNotStopPool(t *testing.T) {
+	d := newDeps(t)
+	panicking := stale(uuid.New())
+	next := stale(uuid.New())
+
+	d.repo.EXPECT().StaleTrips(gomock.Any(), gomock.Any()).
+		Return([]trip.StaleTrip{panicking, next}, nil).Times(1)
+
+	started := make(chan struct{}, 2)
+	d.pusher.EXPECT().RequestPosition(gomock.Any(), panicking.ID, panicking.DriverID).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID) error {
+			started <- struct{}{}
+			panic("gateway exploded")
+		},
+	).Times(1)
+	d.pusher.EXPECT().RequestPosition(gomock.Any(), next.ID, next.DriverID).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID) error {
+			started <- struct{}{}
+			return nil
+		},
+	).Times(1)
+
+	w := newWorker(t, d, 1, 4)
+	w.Start(context.Background())
+	defer func() { _ = w.Stop(context.Background()) }()
+
+	d.tick.Tick()
+	waitResult(t, d.results, "queued")
+	waitResult(t, d.results, "queued")
+	waitRequest(t, d.requests, "error")
+	waitRequest(t, d.requests, "success")
+	waitSignal(t, started, "panicking push")
+	waitSignal(t, started, "next push")
+}
+
+func TestWorker_StopDeadlineCancelsPoolWithQueuedTasks(t *testing.T) {
+	d := newDeps(t)
+	blocker := stale(uuid.New())
+	queuedFirst := stale(uuid.New())
+	queuedSecond := stale(uuid.New())
+
+	d.repo.EXPECT().StaleTrips(gomock.Any(), gomock.Any()).
+		Return([]trip.StaleTrip{blocker, queuedFirst, queuedSecond}, nil).Times(1)
+
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+
+	started := make(chan struct{}, 1)
+	late := make(chan struct{}, 2)
+	d.pusher.EXPECT().RequestPosition(gomock.Any(), blocker.ID, blocker.DriverID).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID) error {
+			started <- struct{}{}
+			<-release
+			return nil
+		},
+	).Times(1)
+	for _, tr := range []trip.StaleTrip{queuedFirst, queuedSecond} {
+		d.pusher.EXPECT().RequestPosition(gomock.Any(), tr.ID, tr.DriverID).DoAndReturn(
+			func(context.Context, uuid.UUID, uuid.UUID) error {
+				late <- struct{}{}
+				return nil
+			},
+		).AnyTimes()
+	}
+
+	w := newWorker(t, d, 1, 3)
+	w.Start(context.Background())
+
+	d.tick.Tick()
+	for i := 0; i < 3; i++ {
+		waitResult(t, d.results, "queued")
+	}
+	waitSignal(t, started, "first push")
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := w.Stop(stopCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stop error = %v, want context.DeadlineExceeded", err)
+	}
+
+	unblock()
+	select {
+	case <-late:
+		t.Fatal("a queued push started after the Stop deadline")
+	case <-time.After(200 * time.Millisecond):
+	}
+	waitRequest(t, d.requests, "success")
+}
+
+func TestWorker_WaitsCheckIntervalFromActualSend(t *testing.T) {
+	d := newDeps(t)
+	target := stale(uuid.New())
+	clock := newFakeClock()
+
+	d.repo.EXPECT().StaleTrips(gomock.Any(), gomock.Any()).
+		Return([]trip.StaleTrip{target}, nil).Times(3)
+
+	var pushes atomic.Int32
+	d.pusher.EXPECT().RequestPosition(gomock.Any(), target.ID, target.DriverID).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID) error {
+			pushes.Add(1)
+			return nil
+		},
+	).Times(2)
+
+	w := newWorkerWithClock(t, d, 1, 4, 5*time.Second, clock.Now)
+	w.Start(context.Background())
+	defer func() { _ = w.Stop(context.Background()) }()
+
+	d.tick.Tick()
+	waitResult(t, d.results, "queued")
+	waitRequest(t, d.requests, "success")
+
+	d.tick.Tick()
+	waitResult(t, d.results, "throttled")
+
+	clock.Advance(5 * time.Second)
+	d.tick.Tick()
+	waitResult(t, d.results, "queued")
+	waitRequest(t, d.requests, "success")
+
+	if got := pushes.Load(); got != 2 {
+		t.Fatalf("pushes = %d, want 2", got)
 	}
 }

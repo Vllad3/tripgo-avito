@@ -70,7 +70,6 @@ func newDeps(t *testing.T) *deps {
 	d.met.EXPECT().StaleCheck(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, result string) { d.results <- result },
 	).AnyTimes()
-	d.met.EXPECT().QueueSize(gomock.Any(), gomock.Any()).AnyTimes()
 	d.met.EXPECT().WorkerActive(gomock.Any(), gomock.Any()).AnyTimes()
 	d.met.EXPECT().PositionRequest(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, result string, _ time.Duration) { d.requests <- result },
@@ -81,12 +80,23 @@ func newDeps(t *testing.T) *deps {
 
 func newWorker(t *testing.T, d *deps, workers, queueSize int) *positions.Worker {
 	t.Helper()
+	return newWorkerWithClock(t, d, workers, queueSize, time.Hour, time.Now)
+}
+
+func newWorkerWithClock(
+	t *testing.T,
+	d *deps,
+	workers, queueSize int,
+	checkInterval time.Duration,
+	now func() time.Time,
+) *positions.Worker {
+	t.Helper()
 
 	w, err := positions.New(
 		d.repo,
 		d.pusher,
 		positions.Config{
-			CheckInterval:  time.Hour,
+			CheckInterval:  checkInterval,
 			StaleAfter:     time.Minute,
 			Workers:        workers,
 			QueueSize:      queueSize,
@@ -96,13 +106,32 @@ func newWorker(t *testing.T, d *deps, workers, queueSize int) *positions.Worker 
 			Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 			Metrics: d.met,
 			Ticker:  func(time.Duration) positions.Ticker { return d.tick },
-			Now:     time.Now,
+			Now:     now,
 		},
 	)
 	if err != nil {
 		t.Fatalf("new worker: %v", err)
 	}
 	return w
+}
+
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func newFakeClock() *fakeClock { return &fakeClock{t: time.Now()} }
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
 }
 
 func waitResult(t *testing.T, results <-chan string, want string) {

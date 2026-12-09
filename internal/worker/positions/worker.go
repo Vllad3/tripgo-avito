@@ -27,12 +27,15 @@ type Worker struct {
 	queue chan task
 
 	mu        sync.Mutex
-	pending   map[uuid.UUID]struct{}
+	pending   map[uuid.UUID]uint64
 	cancelled map[uuid.UUID]struct{}
+	lastSent  map[uuid.UUID]time.Time
+	nextToken uint64
 
 	wg         sync.WaitGroup
 	scanCancel context.CancelFunc
-	baseCtx    context.Context
+	poolCtx    context.Context
+	poolCancel context.CancelFunc
 	started    atomic.Bool
 	startOnce  sync.Once
 	stopOnce   sync.Once
@@ -83,14 +86,15 @@ func New(repo tripRepository, p pusher, cfg Config, opts Options) (*Worker, erro
 		now:           now,
 		tickerFactory: factory,
 		queue:         make(chan task, cfg.QueueSize),
-		pending:       make(map[uuid.UUID]struct{}, cfg.QueueSize),
+		pending:       make(map[uuid.UUID]uint64, cfg.QueueSize),
 		cancelled:     make(map[uuid.UUID]struct{}),
+		lastSent:      make(map[uuid.UUID]time.Time, cfg.QueueSize),
 	}, nil
 }
 
 func (w *Worker) Start(ctx context.Context) {
 	w.startOnce.Do(func() {
-		w.baseCtx = context.WithoutCancel(ctx)
+		w.poolCtx, w.poolCancel = context.WithCancel(context.WithoutCancel(ctx))
 
 		scanCtx, cancel := context.WithCancel(ctx)
 		w.scanCancel = cancel
@@ -126,7 +130,8 @@ func (w *Worker) Stop(ctx context.Context) error {
 			w.log.Info("position worker stopped")
 		case <-ctx.Done():
 			err = ctx.Err()
-			w.log.Warn("position worker stop timed out; some queued requests were dropped",
+			w.poolCancel()
+			w.log.Warn("position worker stop timed out; in-flight requests cancelled and queued requests dropped",
 				slog.Any("error", err))
 		}
 	})
@@ -140,18 +145,49 @@ func (w *Worker) Cancel(tripID uuid.UUID) {
 	w.mu.Unlock()
 }
 
-func (w *Worker) claim(tripID uuid.UUID) bool {
+func (w *Worker) claim(t task, now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	_, ok := w.pending[tripID]
-	return ok
+	if t.token == 0 || w.pending[t.trip.ID] != t.token {
+		return false
+	}
+	return !w.inCooldownLocked(t.trip.ID, now)
 }
 
-func (w *Worker) finish(tripID uuid.UUID) {
+func (w *Worker) finish(t task) {
 	w.mu.Lock()
-	delete(w.pending, tripID)
+	defer w.mu.Unlock()
+
+	if w.pending[t.trip.ID] == t.token {
+		delete(w.pending, t.trip.ID)
+	}
+}
+
+func (w *Worker) markSent(tripID uuid.UUID, sentAt time.Time) {
+	w.mu.Lock()
+	w.lastSent[tripID] = sentAt
 	w.mu.Unlock()
+}
+
+func (w *Worker) inCooldownLocked(tripID uuid.UUID, now time.Time) bool {
+	sentAt, ok := w.lastSent[tripID]
+	return ok && now.Sub(sentAt) < w.cfg.CheckInterval
+}
+
+func (w *Worker) expireLastSent(now time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	for id, sentAt := range w.lastSent {
+		if now.Sub(sentAt) >= w.cfg.CheckInterval {
+			delete(w.lastSent, id)
+		}
+	}
+}
+
+func (w *Worker) QueueSize() int64 {
+	return int64(len(w.queue))
 }
 
 type wallTicker struct {

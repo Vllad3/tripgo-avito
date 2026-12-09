@@ -132,18 +132,6 @@ func (mr *MockmetricsMockRecorder) PositionRequest(ctx, result, duration any) *g
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PositionRequest", reflect.TypeOf((*Mockmetrics)(nil).PositionRequest), ctx, result, duration)
 }
 
-// QueueSize mocks base method.
-func (m *Mockmetrics) QueueSize(ctx context.Context, size int) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "QueueSize", ctx, size)
-}
-
-// QueueSize indicates an expected call of QueueSize.
-func (mr *MockmetricsMockRecorder) QueueSize(ctx, size any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueueSize", reflect.TypeOf((*Mockmetrics)(nil).QueueSize), ctx, size)
-}
-
 // StaleCheck mocks base method.
 func (m *Mockmetrics) StaleCheck(ctx context.Context, result string) {
 	m.ctrl.T.Helper()

@@ -24,22 +24,18 @@ type (
 
 	metrics interface {
 		StaleCheck(ctx context.Context, result string)
-		QueueSize(ctx context.Context, size int)
 		WorkerActive(ctx context.Context, delta int64)
 		PositionRequest(ctx context.Context, result string, duration time.Duration)
 	}
 
-	// Ticker скрывает time.Ticker, чтобы тесты задавали тики вручную.
 	Ticker interface {
 		C() <-chan time.Time
 		Stop()
 	}
 
-	// TickerFactory создаёт тикер с заданным периодом.
 	TickerFactory func(period time.Duration) Ticker
 )
 
-// Config — параметры сканера и пула.
 type Config struct {
 	CheckInterval  time.Duration
 	StaleAfter     time.Duration
@@ -48,7 +44,6 @@ type Config struct {
 	RequestTimeout time.Duration
 }
 
-// Options — зависимости, которые не задаются конфигурацией.
 type Options struct {
 	Log            *slog.Logger
 	Metrics        metrics
@@ -58,6 +53,7 @@ type Options struct {
 }
 
 type task struct {
-	trip trip.StaleTrip
-	link trace.SpanContext
+	trip  trip.StaleTrip
+	link  trace.SpanContext
+	token uint64
 }
