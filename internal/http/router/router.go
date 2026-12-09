@@ -25,6 +25,8 @@ func New(
 	create createHandler,
 	get getHandler,
 	finish finishHandler,
+	createPosition createPositionHandler,
+	listPosition listPositionHandler,
 	health healthHandler,
 	opts Options,
 ) (http.Handler, error) {
@@ -50,7 +52,14 @@ func New(
 	)
 
 	api.HandlerWithOptions(
-		&server{create: create, get: get, finish: finish, health: health},
+		&server{
+			create:         create,
+			get:            get,
+			finish:         finish,
+			createPosition: createPosition,
+			listPosition:   listPosition,
+			health:         health,
+		},
 		api.ChiServerOptions{
 			BaseRouter: r,
 			ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, _ error) {
@@ -76,10 +85,12 @@ func routeResolver(mux *chi.Mux) func(*http.Request) string {
 }
 
 type server struct {
-	create createHandler
-	get    getHandler
-	finish finishHandler
-	health healthHandler
+	create         createHandler
+	get            getHandler
+	finish         finishHandler
+	createPosition createPositionHandler
+	listPosition   listPositionHandler
+	health         healthHandler
 }
 
 var _ api.ServerInterface = (*server)(nil)
@@ -94,6 +105,14 @@ func (s *server) GetTrip(w http.ResponseWriter, r *http.Request, id api.TripId) 
 
 func (s *server) FinishTrip(w http.ResponseWriter, r *http.Request, id api.TripId) {
 	s.finish.Handle(w, r, id)
+}
+
+func (s *server) CreateTripPosition(w http.ResponseWriter, r *http.Request, id api.TripId) {
+	s.createPosition.Handle(w, r, id)
+}
+
+func (s *server) ListTripPositions(w http.ResponseWriter, r *http.Request, id api.TripId) {
+	s.listPosition.Handle(w, r, id)
 }
 
 func (s *server) Health(w http.ResponseWriter, r *http.Request) {

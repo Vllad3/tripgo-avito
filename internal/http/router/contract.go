@@ -19,6 +19,14 @@ type (
 		Handle(w http.ResponseWriter, r *http.Request, tripID uuid.UUID)
 	}
 
+	createPositionHandler interface {
+		Handle(w http.ResponseWriter, r *http.Request, tripID uuid.UUID)
+	}
+
+	listPositionHandler interface {
+		Handle(w http.ResponseWriter, r *http.Request, tripID uuid.UUID)
+	}
+
 	healthHandler interface {
 		Health(w http.ResponseWriter, r *http.Request)
 		Ready(w http.ResponseWriter, r *http.Request)

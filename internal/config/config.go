@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"time"
@@ -23,6 +24,13 @@ type Config struct {
 	DatabaseMaxConnLifetime time.Duration
 	DatabaseConnectTimeout  time.Duration
 	DatabaseQueryTimeout    time.Duration
+
+	PositionCheckInterval time.Duration
+	PositionStaleAfter    time.Duration
+	PositionWorkers       int
+	PositionQueueSize     int
+	PushHTTPURL           string
+	PushRequestTimeout    time.Duration
 }
 
 func getEnvOrError(key string) (string, error) {
@@ -33,21 +41,42 @@ func getEnvOrError(key string) (string, error) {
 	return value, nil
 }
 
+func parseDuration(key, value string) (time.Duration, error) {
+	duration, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s: %v", key, err)
+	}
+	if duration <= 0 {
+		return 0, fmt.Errorf("%s must be greater than 0", key)
+	}
+	return duration, nil
+}
+
 func getEnvDurationOrError(key string) (time.Duration, error) {
 	value, err := getEnvOrError(key)
 	if err != nil {
 		return 0, err
 	}
-	duration, err := time.ParseDuration(value)
-	if err != nil {
-		return 0, fmt.Errorf("invalid %s: %v", key, err)
-	}
+	return parseDuration(key, value)
+}
 
-	if duration <= 0 {
+func getEnvDurationOr(key string, fallback time.Duration) (time.Duration, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback, nil
+	}
+	return parseDuration(key, value)
+}
+
+func parsePositiveInt(key, value string) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s: %w", key, err)
+	}
+	if n <= 0 {
 		return 0, fmt.Errorf("%s must be greater than 0", key)
 	}
-
-	return duration, nil
+	return n, nil
 }
 
 func getEnvPositiveInt32OrError(key string) (int32, error) {
@@ -55,7 +84,6 @@ func getEnvPositiveInt32OrError(key string) (int32, error) {
 	if err != nil {
 		return 0, err
 	}
-
 	n, err := strconv.ParseInt(value, 10, 32)
 	if err != nil {
 		return 0, fmt.Errorf("invalid %s: %w", key, err)
@@ -63,8 +91,15 @@ func getEnvPositiveInt32OrError(key string) (int32, error) {
 	if n <= 0 {
 		return 0, fmt.Errorf("%s must be greater than 0", key)
 	}
-
 	return int32(n), nil
+}
+
+func getEnvPositiveIntOr(key string, fallback int) (int, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback, nil
+	}
+	return parsePositiveInt(key, value)
 }
 
 func Load() (*Config, error) {
@@ -139,6 +174,40 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	positionCheckInterval, err := getEnvDurationOr("POSITION_CHECK_INTERVAL", 30*time.Second)
+	if err != nil {
+		return nil, err
+	}
+
+	positionStaleAfter, err := getEnvDurationOr("POSITION_STALE_AFTER", time.Minute)
+	if err != nil {
+		return nil, err
+	}
+
+	positionWorkers, err := getEnvPositiveIntOr("POSITION_WORKERS", 4)
+	if err != nil {
+		return nil, err
+	}
+
+	positionQueueSize, err := getEnvPositiveIntOr("POSITION_QUEUE_SIZE", 100)
+	if err != nil {
+		return nil, err
+	}
+
+	pushHTTPURL, err := getEnvOrError("PUSH_HTTP_URL")
+	if err != nil {
+		return nil, err
+	}
+	parsedURL, err := url.Parse(pushHTTPURL)
+	if err != nil || parsedURL.Host == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
+		return nil, fmt.Errorf("PUSH_HTTP_URL must be an absolute http(s) URL")
+	}
+
+	pushRequestTimeout, err := getEnvDurationOr("PUSH_REQUEST_TIMEOUT", time.Second)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
 		HTTPAddr:              httpAddr,
 		HTTPReadHeaderTimeout: httpReadHeaderTimeout,
@@ -154,5 +223,12 @@ func Load() (*Config, error) {
 		DatabaseMaxConnLifetime: databaseMaxConnLifetime,
 		DatabaseConnectTimeout:  databaseConnectTimeout,
 		DatabaseQueryTimeout:    databaseQueryTimeout,
+
+		PositionCheckInterval: positionCheckInterval,
+		PositionStaleAfter:    positionStaleAfter,
+		PositionWorkers:       positionWorkers,
+		PositionQueueSize:     positionQueueSize,
+		PushHTTPURL:           pushHTTPURL,
+		PushRequestTimeout:    pushRequestTimeout,
 	}, nil
 }
