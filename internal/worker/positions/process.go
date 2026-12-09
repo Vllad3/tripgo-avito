@@ -78,6 +78,11 @@ func (w *Worker) process(t task) {
 		return
 	}
 
+	if w.poolCtx.Err() != nil {
+		w.finish(t)
+		return
+	}
+
 	sentAt := w.now()
 	w.markSent(t.trip.ID, sentAt)
 	err := w.pusher.RequestPosition(ctx, t.trip.ID, t.trip.DriverID)
