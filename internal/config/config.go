@@ -2,9 +2,10 @@ package config
 
 import (
 	"fmt"
-	"net/url"
+	"net"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -29,8 +30,18 @@ type Config struct {
 	PositionStaleAfter    time.Duration
 	PositionWorkers       int
 	PositionQueueSize     int
-	PushHTTPURL           string
-	PushRequestTimeout    time.Duration
+
+	GRPCAddr               string
+	PushGRPCAddr           string
+	PushRequestTimeout     time.Duration
+	KafkaRequestTimeout    time.Duration
+	BrokerBrokers          []string
+	TripEventsTopic        string
+	TripCommandsTopic      string
+	TripCommandsDLQTopic   string
+	ConsumerGroup          string
+	ConsumerWorkers        int
+	ConsumerProcessTimeout time.Duration
 }
 
 func getEnvOrError(key string) (string, error) {
@@ -102,133 +113,202 @@ func getEnvPositiveIntOr(key string, fallback int) (int, error) {
 	return parsePositiveInt(key, value)
 }
 
+func validateHostPort(key, value string) error {
+	host, port, err := net.SplitHostPort(value)
+	if err != nil || port == "" {
+		return fmt.Errorf("%s must be in host:port format", key)
+	}
+	if host != "" && strings.ContainsAny(host, " /") {
+		return fmt.Errorf("%s contains an invalid host", key)
+	}
+	return nil
+}
+
+func parseBrokers(key, value string) ([]string, error) {
+	parts := strings.Split(value, ",")
+	brokers := make([]string, 0, len(parts))
+	for _, part := range parts {
+		broker := strings.TrimSpace(part)
+		if broker == "" {
+			return nil, fmt.Errorf("%s contains an empty broker address", key)
+		}
+		if err := validateHostPort(key, broker); err != nil {
+			return nil, err
+		}
+		brokers = append(brokers, broker)
+	}
+	return brokers, nil
+}
+
 func Load() (*Config, error) {
+	cfg := &Config{}
+
+	if err := loadHTTP(cfg); err != nil {
+		return nil, err
+	}
+	if err := loadDatabase(cfg); err != nil {
+		return nil, err
+	}
+	if err := loadPositions(cfg); err != nil {
+		return nil, err
+	}
+	if err := loadMessaging(cfg); err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
+}
+
+func loadHTTP(cfg *Config) error {
 	httpAddr, err := getEnvOrError("HTTP_ADDR")
 	if err != nil {
-		return nil, err
+		return err
+	}
+	cfg.HTTPAddr = httpAddr
+
+	if cfg.HTTPReadHeaderTimeout, err = getEnvDurationOrError("HTTP_READ_HEADER_TIMEOUT"); err != nil {
+		return err
 	}
 
-	httpReadHeaderTimeout, err := getEnvDurationOrError("HTTP_READ_HEADER_TIMEOUT")
-	if err != nil {
-		return nil, err
+	if cfg.HTTPReadTimeout, err = getEnvDurationOrError("HTTP_READ_TIMEOUT"); err != nil {
+		return err
 	}
 
-	httpReadTimeout, err := getEnvDurationOrError("HTTP_READ_TIMEOUT")
-	if err != nil {
-		return nil, err
+	if cfg.HTTPWriteTimeout, err = getEnvDurationOrError("HTTP_WRITE_TIMEOUT"); err != nil {
+		return err
 	}
 
-	httpWriteTimeout, err := getEnvDurationOrError("HTTP_WRITE_TIMEOUT")
-	if err != nil {
-		return nil, err
+	if cfg.HTTPIdleTimeout, err = getEnvDurationOrError("HTTP_IDLE_TIMEOUT"); err != nil {
+		return err
 	}
 
-	httpIdleTimeout, err := getEnvDurationOrError("HTTP_IDLE_TIMEOUT")
-	if err != nil {
-		return nil, err
+	if cfg.LogLevel, err = getEnvOrError("LOG_LEVEL"); err != nil {
+		return err
 	}
 
-	logLevel, err := getEnvOrError("LOG_LEVEL")
-	if err != nil {
-		return nil, err
+	if cfg.ShutdownTimeout, err = getEnvDurationOrError("SHUTDOWN_TIMEOUT"); err != nil {
+		return err
 	}
 
-	shutdownTimeout, err := getEnvDurationOrError("SHUTDOWN_TIMEOUT")
-	if err != nil {
-		return nil, err
-	}
+	return nil
+}
 
+func loadDatabase(cfg *Config) error {
 	databaseURL, err := getEnvOrError("DATABASE_URL")
 	if err != nil {
-		return nil, err
+		return err
+	}
+	cfg.DatabaseURL = databaseURL
+
+	if cfg.DatabaseMaxConns, err = getEnvPositiveInt32OrError("DATABASE_MAX_CONNS"); err != nil {
+		return err
 	}
 
-	databaseMaxConns, err := getEnvPositiveInt32OrError("DATABASE_MAX_CONNS")
-	if err != nil {
-		return nil, err
+	if cfg.DatabaseMinConns, err = getEnvPositiveInt32OrError("DATABASE_MIN_CONNS"); err != nil {
+		return err
 	}
-
-	databaseMinConns, err := getEnvPositiveInt32OrError("DATABASE_MIN_CONNS")
-	if err != nil {
-		return nil, err
-	}
-	if databaseMinConns > databaseMaxConns {
-		return nil, fmt.Errorf(
+	if cfg.DatabaseMinConns > cfg.DatabaseMaxConns {
+		return fmt.Errorf(
 			"DATABASE_MIN_CONNS (%d) must not exceed DATABASE_MAX_CONNS (%d)",
-			databaseMinConns, databaseMaxConns,
+			cfg.DatabaseMinConns, cfg.DatabaseMaxConns,
 		)
 	}
 
-	databaseMaxConnLifetime, err := getEnvDurationOrError("DATABASE_MAX_CONN_LIFETIME")
+	if cfg.DatabaseMaxConnLifetime, err = getEnvDurationOrError("DATABASE_MAX_CONN_LIFETIME"); err != nil {
+		return err
+	}
+
+	if cfg.DatabaseConnectTimeout, err = getEnvDurationOrError("DATABASE_CONNECT_TIMEOUT"); err != nil {
+		return err
+	}
+
+	if cfg.DatabaseQueryTimeout, err = getEnvDurationOrError("DATABASE_QUERY_TIMEOUT"); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func loadPositions(cfg *Config) error {
+	var err error
+
+	if cfg.PositionCheckInterval, err = getEnvDurationOr("POSITION_CHECK_INTERVAL", 30*time.Second); err != nil {
+		return err
+	}
+
+	if cfg.PositionStaleAfter, err = getEnvDurationOr("POSITION_STALE_AFTER", time.Minute); err != nil {
+		return err
+	}
+
+	if cfg.PositionWorkers, err = getEnvPositiveIntOr("POSITION_WORKERS", 4); err != nil {
+		return err
+	}
+
+	if cfg.PositionQueueSize, err = getEnvPositiveIntOr("POSITION_QUEUE_SIZE", 100); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func loadMessaging(cfg *Config) error {
+	grpcAddr, err := getEnvOrError("GRPC_ADDR")
 	if err != nil {
-		return nil, err
+		return err
 	}
+	if err := validateHostPort("GRPC_ADDR", grpcAddr); err != nil {
+		return err
+	}
+	cfg.GRPCAddr = grpcAddr
 
-	databaseConnectTimeout, err := getEnvDurationOrError("DATABASE_CONNECT_TIMEOUT")
+	pushGRPCAddr, err := getEnvOrError("PUSH_GRPC_ADDR")
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if err := validateHostPort("PUSH_GRPC_ADDR", pushGRPCAddr); err != nil {
+		return err
+	}
+	cfg.PushGRPCAddr = pushGRPCAddr
+
+	if cfg.PushRequestTimeout, err = getEnvDurationOr("PUSH_REQUEST_TIMEOUT", time.Second); err != nil {
+		return err
 	}
 
-	databaseQueryTimeout, err := getEnvDurationOrError("DATABASE_QUERY_TIMEOUT")
+	if cfg.KafkaRequestTimeout, err = getEnvDurationOr("KAFKA_REQUEST_TIMEOUT", 10*time.Second); err != nil {
+		return err
+	}
+
+	brokerBrokers, err := getEnvOrError("BROKER_BROKERS")
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if cfg.BrokerBrokers, err = parseBrokers("BROKER_BROKERS", brokerBrokers); err != nil {
+		return err
 	}
 
-	positionCheckInterval, err := getEnvDurationOr("POSITION_CHECK_INTERVAL", 30*time.Second)
-	if err != nil {
-		return nil, err
+	if cfg.TripEventsTopic, err = getEnvOrError("TRIP_EVENTS_TOPIC"); err != nil {
+		return err
 	}
 
-	positionStaleAfter, err := getEnvDurationOr("POSITION_STALE_AFTER", time.Minute)
-	if err != nil {
-		return nil, err
+	if cfg.TripCommandsTopic, err = getEnvOrError("TRIP_COMMANDS_TOPIC"); err != nil {
+		return err
 	}
 
-	positionWorkers, err := getEnvPositiveIntOr("POSITION_WORKERS", 4)
-	if err != nil {
-		return nil, err
+	if cfg.TripCommandsDLQTopic, err = getEnvOrError("TRIP_COMMANDS_DLQ_TOPIC"); err != nil {
+		return err
 	}
 
-	positionQueueSize, err := getEnvPositiveIntOr("POSITION_QUEUE_SIZE", 100)
-	if err != nil {
-		return nil, err
+	if cfg.ConsumerGroup, err = getEnvOrError("CONSUMER_GROUP"); err != nil {
+		return err
 	}
 
-	pushHTTPURL, err := getEnvOrError("PUSH_HTTP_URL")
-	if err != nil {
-		return nil, err
-	}
-	parsedURL, err := url.Parse(pushHTTPURL)
-	if err != nil || parsedURL.Host == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
-		return nil, fmt.Errorf("PUSH_HTTP_URL must be an absolute http(s) URL")
+	if cfg.ConsumerWorkers, err = getEnvPositiveIntOr("CONSUMER_WORKERS", 4); err != nil {
+		return err
 	}
 
-	pushRequestTimeout, err := getEnvDurationOr("PUSH_REQUEST_TIMEOUT", time.Second)
-	if err != nil {
-		return nil, err
+	if cfg.ConsumerProcessTimeout, err = getEnvDurationOr("CONSUMER_PROCESS_TIMEOUT", 10*time.Second); err != nil {
+		return err
 	}
 
-	return &Config{
-		HTTPAddr:              httpAddr,
-		HTTPReadHeaderTimeout: httpReadHeaderTimeout,
-		HTTPReadTimeout:       httpReadTimeout,
-		HTTPWriteTimeout:      httpWriteTimeout,
-		HTTPIdleTimeout:       httpIdleTimeout,
-		LogLevel:              logLevel,
-		ShutdownTimeout:       shutdownTimeout,
-
-		DatabaseURL:             databaseURL,
-		DatabaseMaxConns:        databaseMaxConns,
-		DatabaseMinConns:        databaseMinConns,
-		DatabaseMaxConnLifetime: databaseMaxConnLifetime,
-		DatabaseConnectTimeout:  databaseConnectTimeout,
-		DatabaseQueryTimeout:    databaseQueryTimeout,
-
-		PositionCheckInterval: positionCheckInterval,
-		PositionStaleAfter:    positionStaleAfter,
-		PositionWorkers:       positionWorkers,
-		PositionQueueSize:     positionQueueSize,
-		PushHTTPURL:           pushHTTPURL,
-		PushRequestTimeout:    pushRequestTimeout,
-	}, nil
+	return nil
 }

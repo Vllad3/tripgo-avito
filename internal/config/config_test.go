@@ -7,6 +7,8 @@ import (
 	"github.com/Vllad3/tripgo-avito/internal/config"
 )
 
+const brokerBrokersEnv = "BROKER_BROKERS"
+
 func setRequiredEnv(t *testing.T) {
 	t.Helper()
 
@@ -24,7 +26,13 @@ func setRequiredEnv(t *testing.T) {
 		"DATABASE_MAX_CONN_LIFETIME": "30m",
 		"DATABASE_CONNECT_TIMEOUT":   "5s",
 		"DATABASE_QUERY_TIMEOUT":     "3s",
-		"PUSH_HTTP_URL":              "http://localhost:8090",
+		"GRPC_ADDR":                  ":9091",
+		"PUSH_GRPC_ADDR":             "localhost:9095",
+		brokerBrokersEnv:             "localhost:19092",
+		"TRIP_EVENTS_TOPIC":          "trip.events.v1",
+		"TRIP_COMMANDS_TOPIC":        "trip.commands.v1",
+		"TRIP_COMMANDS_DLQ_TOPIC":    "trip.commands.v1.dlq",
+		"CONSUMER_GROUP":             "trip-service",
 	} {
 		t.Setenv(key, value)
 	}
@@ -35,6 +43,7 @@ func TestLoad_Defaults(t *testing.T) {
 	for _, key := range []string{
 		"POSITION_CHECK_INTERVAL", "POSITION_STALE_AFTER",
 		"POSITION_WORKERS", "POSITION_QUEUE_SIZE", "PUSH_REQUEST_TIMEOUT",
+		"CONSUMER_WORKERS", "CONSUMER_PROCESS_TIMEOUT", "KAFKA_REQUEST_TIMEOUT",
 	} {
 		t.Setenv(key, "")
 	}
@@ -52,6 +61,9 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.PushRequestTimeout != time.Second {
 		t.Errorf("push timeout = %v", cfg.PushRequestTimeout)
 	}
+	if cfg.ConsumerWorkers != 4 || cfg.ConsumerProcessTimeout != 10*time.Second || cfg.KafkaRequestTimeout != 10*time.Second {
+		t.Errorf("consumer defaults = %d/%v/%v", cfg.ConsumerWorkers, cfg.ConsumerProcessTimeout, cfg.KafkaRequestTimeout)
+	}
 }
 
 func TestLoad_Overrides(t *testing.T) {
@@ -61,6 +73,10 @@ func TestLoad_Overrides(t *testing.T) {
 	t.Setenv("POSITION_WORKERS", "3")
 	t.Setenv("POSITION_QUEUE_SIZE", "11")
 	t.Setenv("PUSH_REQUEST_TIMEOUT", "250ms")
+	t.Setenv("CONSUMER_WORKERS", "2")
+	t.Setenv("CONSUMER_PROCESS_TIMEOUT", "3s")
+	t.Setenv("KAFKA_REQUEST_TIMEOUT", "4s")
+	t.Setenv(brokerBrokersEnv, "127.0.0.1:19092, 127.0.0.1:19093")
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -75,6 +91,12 @@ func TestLoad_Overrides(t *testing.T) {
 	if cfg.PushRequestTimeout != 250*time.Millisecond {
 		t.Errorf("push timeout = %v", cfg.PushRequestTimeout)
 	}
+	if cfg.ConsumerWorkers != 2 || cfg.ConsumerProcessTimeout != 3*time.Second || cfg.KafkaRequestTimeout != 4*time.Second {
+		t.Errorf("consumer overrides = %d/%v/%v", cfg.ConsumerWorkers, cfg.ConsumerProcessTimeout, cfg.KafkaRequestTimeout)
+	}
+	if len(cfg.BrokerBrokers) != 2 || cfg.BrokerBrokers[1] != "127.0.0.1:19093" {
+		t.Errorf("brokers = %v", cfg.BrokerBrokers)
+	}
 }
 
 func TestLoad_Invalid(t *testing.T) {
@@ -87,7 +109,12 @@ func TestLoad_Invalid(t *testing.T) {
 		{name: "queue", key: "POSITION_QUEUE_SIZE", value: "-1"},
 		{name: "check interval", key: "POSITION_CHECK_INTERVAL", value: "0s"},
 		{name: "push timeout", key: "PUSH_REQUEST_TIMEOUT", value: "abc"},
-		{name: "push url", key: "PUSH_HTTP_URL", value: "not-a-url"},
+		{name: "push address", key: "PUSH_GRPC_ADDR", value: "not-a-host-port"},
+		{name: "grpc address", key: "GRPC_ADDR", value: ""},
+		{name: "brokers", key: brokerBrokersEnv, value: "localhost:19092,"},
+		{name: "broker address", key: brokerBrokersEnv, value: "localhost"},
+		{name: "consumer workers", key: "CONSUMER_WORKERS", value: "0"},
+		{name: "consumer timeout", key: "CONSUMER_PROCESS_TIMEOUT", value: "0s"},
 	}
 
 	for _, tt := range tests {

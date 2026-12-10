@@ -1,15 +1,9 @@
 package push
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"net/url"
-	"strings"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,53 +12,38 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
+	pushv1 "github.com/Vllad3/tripgo-avito/internal/generated/push/v1"
 )
 
-const (
-	requestPositionKind = "REQUEST_POSITION"
-	pushPath            = "/api/v1/push"
-)
+const requestPositionKind = pushv1.PushKind_PUSH_KIND_REQUEST_POSITION
 
-type HTTPError struct {
-	StatusCode int
-}
-
-func (e *HTTPError) Error() string {
-	return fmt.Sprintf("push service returned status %d", e.StatusCode)
-}
-
-type Request struct {
-	RequestID   string            `json:"request_id"`
-	RecipientID uuid.UUID         `json:"recipient_id"`
-	Kind        string            `json:"kind"`
-	Data        map[string]string `json:"data"`
+type metrics interface {
+	RPC(ctx context.Context, method, code string, duration time.Duration)
 }
 
 type Client struct {
-	url        string
-	client     *http.Client
+	client     pushv1.PushServiceClient
+	conn       *grpc.ClientConn
+	timeout    time.Duration
 	tracer     trace.Tracer
 	propagator propagation.TextMapPropagator
+	metrics    metrics
 }
 
-func New(baseURL string, timeout time.Duration, tp trace.TracerProvider) (*Client, error) {
-	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return nil, fmt.Errorf("invalid push service URL %q", baseURL)
-	}
-
-	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   timeout,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		TLSHandshakeTimeout:   timeout,
-		ResponseHeaderTimeout: timeout,
-		ExpectContinueTimeout: timeout,
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   10,
-		IdleConnTimeout:       30 * time.Second,
+func New(
+	addr string,
+	timeout time.Duration,
+	tp trace.TracerProvider,
+	metrics metrics,
+) (*Client, error) {
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, fmt.Errorf("create push grpc client: %w", err)
 	}
 
 	var tracer trace.Tracer
@@ -78,10 +57,12 @@ func New(baseURL string, timeout time.Duration, tp trace.TracerProvider) (*Clien
 	}
 
 	return &Client{
-		url:        strings.TrimRight(baseURL, "/") + pushPath,
-		client:     &http.Client{Transport: transport, Timeout: timeout},
+		client:     pushv1.NewPushServiceClient(conn),
+		conn:       conn,
+		timeout:    timeout,
 		tracer:     tracer,
 		propagator: propagator,
+		metrics:    metrics,
 	}, nil
 }
 
@@ -89,43 +70,23 @@ func (c *Client) RequestPosition(ctx context.Context, tripID, driverID uuid.UUID
 	ctx, span := c.startSpan(ctx, tripID, driverID)
 	defer span.End()
 
-	body, err := json.Marshal(Request{
-		RequestID:   uuid.NewString(),
-		RecipientID: driverID,
+	callCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
+	callCtx = c.injectMetadata(callCtx)
+
+	started := time.Now()
+	_, err := c.client.SendPush(callCtx, &pushv1.SendPushRequest{
+		RequestId:   uuid.NewString(),
+		RecipientId: driverID.String(),
 		Kind:        requestPositionKind,
 		Data:        map[string]string{"trip_id": tripID.String()},
 	})
+	c.recordMetrics(ctx, err, time.Since(started))
 	if err != nil {
-		err = fmt.Errorf("encode push request: %w", err)
+		err = fmt.Errorf("send push: %w", err)
 		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
-	if err != nil {
-		err = fmt.Errorf("build push request: %w", err)
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	c.propagator.Inject(ctx, propagation.HeaderCarrier(req.Header))
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		err = fmt.Errorf("send push request: %w", err)
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-
-	if resp.StatusCode != http.StatusAccepted {
-		err = &HTTPError{StatusCode: resp.StatusCode}
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		span.SetStatus(codes.Error, status.Code(err).String())
 		return err
 	}
 
@@ -134,7 +95,9 @@ func (c *Client) RequestPosition(ctx context.Context, tripID, driverID uuid.UUID
 }
 
 func (c *Client) Close() {
-	c.client.CloseIdleConnections()
+	if c.conn != nil {
+		_ = c.conn.Close()
+	}
 }
 
 func (c *Client) startSpan(ctx context.Context, tripID, driverID uuid.UUID) (context.Context, trace.Span) {
@@ -144,11 +107,52 @@ func (c *Client) startSpan(ctx context.Context, tripID, driverID uuid.UUID) (con
 	return c.tracer.Start(ctx, "push.send",
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(
-			attribute.String("push.kind", requestPositionKind),
+			attribute.String("push.kind", requestPositionKind.String()),
 			attribute.String("push.recipient_id", driverID.String()),
 			attribute.String("trip.id", tripID.String()),
-			attribute.String("http.request.method", http.MethodPost),
-			attribute.String("url.full", c.url),
+			attribute.String("rpc.system", "grpc"),
+			attribute.String("rpc.method", pushv1.PushService_SendPush_FullMethodName),
 		),
 	)
 }
+
+func (c *Client) injectMetadata(ctx context.Context) context.Context {
+	md, ok := metadata.FromOutgoingContext(ctx)
+	if !ok {
+		md = metadata.MD{}
+	}
+	c.propagator.Inject(ctx, metadataCarrier(md))
+	return metadata.NewOutgoingContext(ctx, md)
+}
+
+func (c *Client) recordMetrics(ctx context.Context, err error, duration time.Duration) {
+	if c.metrics == nil {
+		return
+	}
+	code := status.Code(err)
+	c.metrics.RPC(ctx, pushv1.PushService_SendPush_FullMethodName, strconv.Itoa(int(code)), duration)
+}
+
+type metadataCarrier metadata.MD
+
+func (c metadataCarrier) Get(key string) string {
+	values := metadata.MD(c).Get(key)
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
+}
+
+func (c metadataCarrier) Set(key, value string) {
+	metadata.MD(c).Set(key, value)
+}
+
+func (c metadataCarrier) Keys() []string {
+	keys := make([]string, 0, len(c))
+	for key := range c {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+var _ propagation.TextMapCarrier = metadataCarrier{}

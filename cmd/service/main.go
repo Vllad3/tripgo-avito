@@ -10,6 +10,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	"google.golang.org/grpc"
+
 	"github.com/Vllad3/tripgo-avito/internal/config"
 	"github.com/Vllad3/tripgo-avito/internal/container"
 )
@@ -39,12 +41,20 @@ func run() error {
 
 	log := c.Logger()
 	srv := c.Server()
+	grpcServer := c.GRPCServer()
+	grpcListener := c.GRPCListener()
 
-	serverErr := make(chan error, 1)
+	serverErr := make(chan error, 2)
 	go func() {
 		log.Info("http server starting", slog.String("addr", cfg.HTTPAddr))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErr <- err
+			serverErr <- fmt.Errorf("http server: %w", err)
+		}
+	}()
+	go func() {
+		log.Info("grpc server starting", slog.String("addr", cfg.GRPCAddr))
+		if err := grpcServer.GRPC().Serve(grpcListener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			serverErr <- fmt.Errorf("grpc server: %w", err)
 		}
 	}()
 
@@ -52,9 +62,8 @@ func run() error {
 	select {
 	case <-ctx.Done():
 		log.Info("shutdown signal received")
-	case err := <-serverErr:
-		runErr = fmt.Errorf("http server: %w", err)
-		log.Error("http server failed", slog.Any("error", err))
+	case runErr = <-serverErr:
+		log.Error("server failed", slog.Any("error", runErr))
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
@@ -62,8 +71,22 @@ func run() error {
 
 	defer c.Close(shutdownCtx)
 
+	grpcServer.SetServing(false)
+	grpcDone := make(chan struct{})
+	go func() {
+		grpcServer.GRPC().GracefulStop()
+		close(grpcDone)
+	}()
+
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return errors.Join(runErr, fmt.Errorf("graceful shutdown: %w", err))
+		runErr = errors.Join(runErr, fmt.Errorf("http graceful shutdown: %w", err))
+	}
+
+	select {
+	case <-grpcDone:
+	case <-shutdownCtx.Done():
+		grpcServer.GRPC().Stop()
+		runErr = errors.Join(runErr, fmt.Errorf("grpc graceful shutdown: %w", shutdownCtx.Err()))
 	}
 
 	log.Info("server stopped")

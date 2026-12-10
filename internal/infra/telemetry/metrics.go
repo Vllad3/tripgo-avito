@@ -26,6 +26,24 @@ type PositionMetrics struct {
 	saved metric.Int64Counter
 }
 
+type RPCServerMetrics struct {
+	duration metric.Float64Histogram
+}
+
+type RPCClientMetrics struct {
+	duration metric.Float64Histogram
+}
+
+type EventMetrics struct {
+	publishDuration metric.Float64Histogram
+	published       metric.Int64Counter
+}
+
+type CommandMetrics struct {
+	consumed metric.Int64Counter
+	lag      metric.Int64Gauge
+}
+
 func NewHTTPMetrics(mp metric.MeterProvider) (*HTTPMetrics, error) {
 	meter := mp.Meter(serviceName)
 
@@ -221,4 +239,121 @@ func (m *PositionWorkerMetrics) PositionRequest(ctx context.Context, result stri
 		return
 	}
 	m.requestDuration.Record(ctx, duration.Seconds(), attrs)
+}
+
+func newRPCDuration(mp metric.MeterProvider) (metric.Float64Histogram, error) {
+	return mp.Meter(serviceName).Float64Histogram(
+		"rpc.server.duration",
+		metric.WithDescription("Duration of inbound gRPC calls."),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(
+			0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
+		),
+	)
+}
+
+func NewRPCServerMetrics(mp metric.MeterProvider) (*RPCServerMetrics, error) {
+	duration, err := newRPCDuration(mp)
+	if err != nil {
+		return nil, fmt.Errorf("create rpc.server.duration: %w", err)
+	}
+	return &RPCServerMetrics{duration: duration}, nil
+}
+
+func (m *RPCServerMetrics) RPC(ctx context.Context, method, code string, duration time.Duration) {
+	m.duration.Record(ctx, duration.Seconds(), metric.WithAttributes(
+		attribute.String("rpc.method", method),
+		attribute.String("rpc.grpc.status_code", code),
+	))
+}
+
+func NewRPCClientMetrics(mp metric.MeterProvider) (*RPCClientMetrics, error) {
+	duration, err := mp.Meter(serviceName).Float64Histogram(
+		"rpc.client.duration",
+		metric.WithDescription("Duration of outbound gRPC calls."),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(
+			0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
+		),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create rpc.client.duration: %w", err)
+	}
+	return &RPCClientMetrics{duration: duration}, nil
+}
+
+func (m *RPCClientMetrics) RPC(ctx context.Context, method, code string, duration time.Duration) {
+	m.duration.Record(ctx, duration.Seconds(), metric.WithAttributes(
+		attribute.String("rpc.method", method),
+		attribute.String("rpc.grpc.status_code", code),
+	))
+}
+
+func NewEventMetrics(mp metric.MeterProvider) (*EventMetrics, error) {
+	meter := mp.Meter(serviceName)
+
+	publishDuration, err := meter.Float64Histogram(
+		"messaging.publish.duration",
+		metric.WithDescription("Duration of publishing a message to a topic."),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(
+			0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
+		),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create messaging.publish.duration: %w", err)
+	}
+
+	published, err := meter.Int64Counter(
+		"tripgo.events.published",
+		metric.WithDescription("Result of publishing a domain event."),
+		metric.WithUnit("{event}"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create tripgo.events.published: %w", err)
+	}
+
+	return &EventMetrics{publishDuration: publishDuration, published: published}, nil
+}
+
+func (m *EventMetrics) Publish(ctx context.Context, destination, eventType, result string, duration time.Duration) {
+	m.publishDuration.Record(ctx, duration.Seconds(), metric.WithAttributes(
+		attribute.String("messaging.destination.name", destination),
+	))
+	m.published.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("event_type", eventType),
+		attribute.String("result", result),
+	))
+}
+
+func NewCommandMetrics(mp metric.MeterProvider) (*CommandMetrics, error) {
+	meter := mp.Meter(serviceName)
+
+	consumed, err := meter.Int64Counter(
+		"tripgo.commands.consumed",
+		metric.WithDescription("Result of consuming a command."),
+		metric.WithUnit("{command}"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create tripgo.commands.consumed: %w", err)
+	}
+
+	lag, err := meter.Int64Gauge(
+		"tripgo.consumer.lag",
+		metric.WithDescription("Number of messages in the topic not yet consumed."),
+		metric.WithUnit("{message}"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create tripgo.consumer.lag: %w", err)
+	}
+
+	return &CommandMetrics{consumed: consumed, lag: lag}, nil
+}
+
+func (m *CommandMetrics) CommandConsumed(ctx context.Context, result string) {
+	m.consumed.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+}
+
+func (m *CommandMetrics) ConsumerLag(ctx context.Context, lag int64) {
+	m.lag.Record(ctx, lag)
 }
