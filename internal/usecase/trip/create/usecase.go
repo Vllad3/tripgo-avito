@@ -50,7 +50,11 @@ func New(
 }
 
 func (u *UseCase) Execute(ctx context.Context, in Input) (*trip.Trip, error) {
-	t, err := trip.New(u.newID(), in.UserID, in.DriverID, in.Start, in.End, in.Price, u.now().UTC())
+	return u.ExecuteWithID(ctx, u.newID(), in)
+}
+
+func (u *UseCase) ExecuteWithID(ctx context.Context, id uuid.UUID, in Input) (*trip.Trip, error) {
+	t, err := trip.New(id, in.UserID, in.DriverID, in.Start, in.End, in.Price, u.now().UTC())
 	if err != nil {
 		return nil, err
 	}
